@@ -3,18 +3,51 @@ package ro.example.lifecyclejava;
 import android.os.Parcel;
 import android.os.Parcelable;
 
-/** Modelul unui arici, cu inițialele I.I.C. în numele clasei. */
-public class AriciIIC implements Parcelable {
-    private String nume;
-    private int varstaAni;
-    private String zona;
-    private String sex;
-    private boolean areAdapostSigur;
-    private float nivelPrietenie;
-    private boolean activNoaptea;
+import androidx.annotation.NonNull;
+import androidx.room.ColumnInfo;
+import androidx.room.Entity;
+import androidx.room.Ignore;
+import androidx.room.PrimaryKey;
 
+/** Modelul unui arici și entitatea persistată în baza de date Room. */
+@Entity(tableName = "arici")
+public class AriciIIC implements Parcelable {
+    @PrimaryKey(autoGenerate = true)
+    @ColumnInfo(name = "id")
+    int id;
+
+    @NonNull
+    @ColumnInfo(name = "nume")
+    String nume = "";
+
+    @ColumnInfo(name = "varsta_ani")
+    int varstaAni;
+
+    @NonNull
+    @ColumnInfo(name = "zona")
+    String zona = "";
+
+    @NonNull
+    @ColumnInfo(name = "sex")
+    String sex = "";
+
+    @ColumnInfo(name = "are_adapost_sigur")
+    boolean areAdapostSigur;
+
+    @ColumnInfo(name = "nivel_prietenie")
+    float nivelPrietenie;
+
+    @ColumnInfo(name = "activ_noaptea")
+    boolean activNoaptea;
+
+    /** Constructor fără argumente folosit de Room la materializarea rândurilor. */
+    public AriciIIC() {
+    }
+
+    @Ignore
     public AriciIIC(String nume, int varstaAni, String zona, String sex,
                     boolean areAdapostSigur, float nivelPrietenie, boolean activNoaptea) {
+        this.id = 0;
         this.nume = nume;
         this.varstaAni = varstaAni;
         this.zona = zona;
@@ -24,7 +57,9 @@ public class AriciIIC implements Parcelable {
         this.activNoaptea = activNoaptea;
     }
 
+    @Ignore
     private AriciIIC(Parcel in) {
+        id = in.readInt();
         nume = in.readString();
         varstaAni = in.readInt();
         zona = in.readString();
@@ -45,6 +80,14 @@ public class AriciIIC implements Parcelable {
             return new AriciIIC[size];
         }
     };
+
+    public int getId() {
+        return id;
+    }
+
+    public void setId(int id) {
+        this.id = id;
+    }
 
     public String getNume() {
         return nume;
@@ -108,6 +151,7 @@ public class AriciIIC implements Parcelable {
 
     @Override
     public void writeToParcel(Parcel dest, int flags) {
+        dest.writeInt(id);
         dest.writeString(nume);
         dest.writeInt(varstaAni);
         dest.writeString(zona);

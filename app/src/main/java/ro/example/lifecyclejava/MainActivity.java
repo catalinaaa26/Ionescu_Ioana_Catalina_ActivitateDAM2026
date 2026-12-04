@@ -3,11 +3,16 @@ package ro.example.lifecyclejava;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import ro.example.weather.WeatherActivity;
 
@@ -16,6 +21,8 @@ public class MainActivity extends LifecycleLoggingActivity {
     private static final int REQUEST_ARICI_LIST = 11;
     private static final String STATE_ARICI_LIST = "state_arici_list";
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private ExecutorService databaseExecutor;
     private TextView ariciDetails;
     private ArrayList<AriciIIC> ariciList = new ArrayList<>();
 
@@ -24,6 +31,7 @@ public class MainActivity extends LifecycleLoggingActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        databaseExecutor = Executors.newSingleThreadExecutor();
         if (savedInstanceState != null) {
             ArrayList<AriciIIC> savedList = getAriciList(savedInstanceState, STATE_ARICI_LIST);
             if (savedList != null) {
@@ -49,7 +57,29 @@ public class MainActivity extends LifecycleLoggingActivity {
         Button weatherButton = findViewById(R.id.button_open_weather);
         weatherButton.setOnClickListener(view ->
                 startActivity(new Intent(MainActivity.this, WeatherActivity.class)));
+
         updateAriciPreview();
+        refreshAriciFromDatabase();
+    }
+
+    private void refreshAriciFromDatabase() {
+        databaseExecutor.execute(() -> {
+            try {
+                List<AriciIIC> savedArici = AriciDatabase.getInstance(getApplicationContext())
+                        .ariciDao()
+                        .selectAll();
+                mainHandler.post(() -> {
+                    ariciList = new ArrayList<>(savedArici);
+                    updateAriciPreview();
+                });
+            } catch (Exception exception) {
+                mainHandler.post(() -> Toast.makeText(
+                        this,
+                        "Nu am putut încărca aricii salvați.",
+                        Toast.LENGTH_LONG
+                ).show());
+            }
+        });
     }
 
     @Override
@@ -67,14 +97,15 @@ public class MainActivity extends LifecycleLoggingActivity {
                 return;
             }
 
-            ariciList.add(arici);
-            updateAriciPreview();
+            refreshAriciFromDatabase();
             Toast.makeText(this, "Ariciul „" + arici.getNume() + "” a fost adăugat.", Toast.LENGTH_LONG).show();
         } else if (requestCode == REQUEST_ARICI_LIST) {
             ArrayList<AriciIIC> updatedList = getAriciList(data.getExtras(), ThirdActivity.EXTRA_ARICI_LIST);
             if (updatedList != null) {
                 ariciList = updatedList;
                 updateAriciPreview();
+            } else {
+                refreshAriciFromDatabase();
             }
         }
     }
@@ -90,14 +121,17 @@ public class MainActivity extends LifecycleLoggingActivity {
     }
 
     private void updateAriciPreview() {
+        if (ariciDetails == null) {
+            return;
+        }
         if (ariciList.isEmpty()) {
             ariciDetails.setText(R.string.empty_collection);
             return;
         }
 
-        AriciIIC lastArici = ariciList.get(ariciList.size() - 1);
+        AriciIIC latestArici = ariciList.get(0);
         ariciDetails.setText(getString(R.string.arici_count, ariciList.size())
-                + "\n\n" + lastArici.toDisplayText());
+                + "\n\n" + latestArici.toDisplayText());
     }
 
     private AriciIIC getParcelable(Bundle bundle, String key) {
@@ -127,4 +161,11 @@ public class MainActivity extends LifecycleLoggingActivity {
         super.onSaveInstanceState(outState);
     }
 
+    @Override
+    protected void onDestroy() {
+        if (databaseExecutor != null) {
+            databaseExecutor.shutdownNow();
+        }
+        super.onDestroy();
+    }
 }

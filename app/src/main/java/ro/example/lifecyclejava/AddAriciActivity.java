@@ -3,6 +3,8 @@ package ro.example.lifecyclejava;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -15,9 +17,15 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 public class AddAriciActivity extends LifecycleLoggingActivity {
     public static final String EXTRA_ARICI = "ro.example.lifecyclejava.EXTRA_ARICI";
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private ExecutorService databaseExecutor;
+    private Button saveButton;
     private EditText nameInput;
     private EditText ageInput;
     private RadioGroup sexGroup;
@@ -32,6 +40,7 @@ public class AddAriciActivity extends LifecycleLoggingActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_add_arici);
 
+        databaseExecutor = Executors.newSingleThreadExecutor();
         nameInput = findViewById(R.id.edit_arici_name);
         ageInput = findViewById(R.id.edit_arici_age);
         sexGroup = findViewById(R.id.radio_group_sex);
@@ -40,7 +49,7 @@ public class AddAriciActivity extends LifecycleLoggingActivity {
         friendshipRating = findViewById(R.id.rating_friendship);
         nocturnalSwitch = findViewById(R.id.switch_nocturnal);
 
-        Button saveButton = findViewById(R.id.button_save_arici);
+        saveButton = findViewById(R.id.button_save_arici);
         saveButton.setOnClickListener(view -> saveArici());
 
         Bundle received = getIntent().getExtras();
@@ -126,18 +135,45 @@ public class AddAriciActivity extends LifecycleLoggingActivity {
                 nocturnalSwitch.isChecked()
         );
 
-        AriciIIC resultArici = enteredArici;
-        if (editingArici != null) {
+        boolean editing = editingArici != null;
+        final AriciIIC ariciToPersist;
+        if (editing) {
             editingArici.updateFrom(enteredArici);
-            resultArici = editingArici;
+            ariciToPersist = editingArici;
+        } else {
+            ariciToPersist = enteredArici;
         }
 
-        Bundle resultBundle = new Bundle();
-        resultBundle.putParcelable(EXTRA_ARICI, resultArici);
-        Intent resultIntent = new Intent();
-        resultIntent.putExtras(resultBundle);
-        setResult(RESULT_OK, resultIntent);
-        finish();
+        saveButton.setEnabled(false);
+        databaseExecutor.execute(() -> {
+            try {
+                AriciDao dao = AriciDatabase.getInstance(getApplicationContext()).ariciDao();
+                if (editing) {
+                    if (dao.update(ariciToPersist) == 0) {
+                        throw new IllegalStateException("Ariciul nu mai există în baza de date.");
+                    }
+                } else {
+                    ariciToPersist.setId((int) dao.insert(ariciToPersist));
+                }
+
+                mainHandler.post(() -> {
+                    Intent resultIntent = new Intent();
+                    resultIntent.putExtra(EXTRA_ARICI, ariciToPersist);
+                    setResult(RESULT_OK, resultIntent);
+                    finish();
+                });
+            } catch (Exception exception) {
+                mainHandler.post(() -> {
+                    saveButton.setEnabled(true);
+                    String message = exception.getMessage();
+                    Toast.makeText(
+                            this,
+                            message == null ? "Salvarea în baza de date a eșuat." : message,
+                            Toast.LENGTH_LONG
+                    ).show();
+                });
+            }
+        });
     }
 
     private AriciIIC getParcelable(Bundle bundle, String key) {
@@ -148,5 +184,13 @@ public class AddAriciActivity extends LifecycleLoggingActivity {
             return bundle.getParcelable(key, AriciIIC.class);
         }
         return bundle.getParcelable(key);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (databaseExecutor != null) {
+            databaseExecutor.shutdownNow();
+        }
+        super.onDestroy();
     }
 }

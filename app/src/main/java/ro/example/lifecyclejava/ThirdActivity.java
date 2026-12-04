@@ -3,6 +3,8 @@ package ro.example.lifecyclejava;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ListView;
@@ -10,6 +12,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class ThirdActivity extends LifecycleLoggingActivity {
     public static final String EXTRA_ARICI_LIST = "ro.example.lifecyclejava.EXTRA_ARICI_LIST";
@@ -18,18 +23,22 @@ public class ThirdActivity extends LifecycleLoggingActivity {
     private static final String STATE_EDITING_POSITION = "state_editing_position";
     private static final int REQUEST_EDIT_ARICI = 12;
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private ExecutorService databaseExecutor;
     private int firstValue;
     private int secondValue;
     private boolean showingAriciList;
     private ArrayList<AriciIIC> ariciList = new ArrayList<>();
     private AriciAdapter ariciAdapter;
     private TextView ariciCount;
+    private ListView ariciListView;
     private int editingPosition = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_third);
+        databaseExecutor = Executors.newSingleThreadExecutor();
 
         Bundle received = getIntent().getExtras();
         showingAriciList = received != null && received.getBoolean(EXTRA_SHOW_ARICI_LIST, false);
@@ -67,33 +76,130 @@ public class ThirdActivity extends LifecycleLoggingActivity {
         TextView title = findViewById(R.id.text_third_title);
         title.setText(R.string.list_title);
 
+        ariciListView = listView;
         ariciAdapter = new AriciAdapter(this, ariciList);
         listView.setAdapter(ariciAdapter);
         listView.setEmptyView(emptyView);
         updateAriciCount();
 
         listView.setOnItemClickListener((parent, view, position, id) -> openEditForm(position));
-
         listView.setOnItemLongClickListener((parent, view, position, id) -> {
-            AriciIIC removed = ariciList.remove(position);
-            ariciAdapter.notifyDataSetChanged();
-            updateAriciCount();
-            Toast.makeText(this, "Arici șters: " + removed.getNume(), Toast.LENGTH_LONG).show();
+            deleteAriciFromDatabase(position);
             return true;
         });
 
         actionButton.setText(R.string.back_to_collection);
         actionButton.setOnClickListener(view -> finishAriciList());
+        loadAriciFromDatabase();
+    }
+
+    private void loadAriciFromDatabase() {
+        databaseExecutor.execute(() -> {
+            try {
+                List<AriciIIC> savedArici = AriciDatabase.getInstance(getApplicationContext())
+                        .ariciDao()
+                        .selectAll();
+                mainHandler.post(() -> {
+                    ariciList.clear();
+                    ariciList.addAll(savedArici);
+                    ariciAdapter.notifyDataSetChanged();
+                    updateAriciCount();
+                });
+            } catch (Exception exception) {
+                mainHandler.post(() -> Toast.makeText(
+                        this,
+                        "Nu am putut citi aricii din baza de date.",
+                        Toast.LENGTH_LONG
+                ).show());
+            }
+        });
     }
 
     private void openEditForm(int position) {
-        editingPosition = position;
-        Bundle editData = new Bundle();
-        editData.putParcelable(AddAriciActivity.EXTRA_ARICI, ariciList.get(position));
+        if (position < 0 || position >= ariciList.size()) {
+            return;
+        }
 
-        Intent intent = new Intent(this, AddAriciActivity.class);
-        intent.putExtras(editData);
-        startActivityForResult(intent, REQUEST_EDIT_ARICI);
+        int selectedId = ariciList.get(position).getId();
+        ariciListView.setEnabled(false);
+        databaseExecutor.execute(() -> {
+            try {
+                AriciIIC selectedArici = AriciDatabase.getInstance(getApplicationContext())
+                        .ariciDao()
+                        .selectById(selectedId);
+                mainHandler.post(() -> {
+                    ariciListView.setEnabled(true);
+                    if (selectedArici == null) {
+                        Toast.makeText(this, "Ariciul nu mai există în baza de date.", Toast.LENGTH_SHORT).show();
+                        loadAriciFromDatabase();
+                        return;
+                    }
+
+                    editingPosition = findPositionById(selectedArici.getId());
+                    if (editingPosition < 0) {
+                        return;
+                    }
+                    Bundle editData = new Bundle();
+                    editData.putParcelable(AddAriciActivity.EXTRA_ARICI, selectedArici);
+
+                    Intent intent = new Intent(this, AddAriciActivity.class);
+                    intent.putExtras(editData);
+                    startActivityForResult(intent, REQUEST_EDIT_ARICI);
+                });
+            } catch (Exception exception) {
+                mainHandler.post(() -> {
+                    ariciListView.setEnabled(true);
+                    Toast.makeText(this, "Nu am putut încărca ariciul selectat.", Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private void deleteAriciFromDatabase(int position) {
+        if (position < 0 || position >= ariciList.size()) {
+            return;
+        }
+
+        AriciIIC selectedArici = ariciList.get(position);
+        ariciListView.setEnabled(false);
+        databaseExecutor.execute(() -> {
+            try {
+                int deletedRows = AriciDatabase.getInstance(getApplicationContext())
+                        .ariciDao()
+                        .delete(selectedArici);
+                mainHandler.post(() -> {
+                    ariciListView.setEnabled(true);
+                    int currentPosition = findPositionById(selectedArici.getId());
+                    if (deletedRows > 0 && currentPosition >= 0) {
+                        ariciList.remove(currentPosition);
+                        ariciAdapter.notifyDataSetChanged();
+                        updateAriciCount();
+                        Toast.makeText(
+                                this,
+                                "Arici șters: " + selectedArici.getNume(),
+                                Toast.LENGTH_LONG
+                        ).show();
+                    } else {
+                        Toast.makeText(this, "Ariciul nu a fost găsit în baza de date.", Toast.LENGTH_SHORT).show();
+                        loadAriciFromDatabase();
+                    }
+                });
+            } catch (Exception exception) {
+                mainHandler.post(() -> {
+                    ariciListView.setEnabled(true);
+                    Toast.makeText(this, "Nu am putut șterge ariciul.", Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private int findPositionById(int id) {
+        for (int position = 0; position < ariciList.size(); position++) {
+            if (ariciList.get(position).getId() == id) {
+                return position;
+            }
+        }
+        return -1;
     }
 
     private void showLegacyMessageFlow(Bundle received, ListView listView,
@@ -133,14 +239,18 @@ public class ThirdActivity extends LifecycleLoggingActivity {
             return;
         }
 
-        if (resultCode == RESULT_OK && data != null
-                && editingPosition >= 0 && editingPosition < ariciList.size()) {
+        if (resultCode == RESULT_OK && data != null) {
             AriciIIC editedArici = getParcelable(data.getExtras(), AddAriciActivity.EXTRA_ARICI);
             if (editedArici != null) {
-                ariciList.get(editingPosition).updateFrom(editedArici);
-                ariciAdapter.notifyDataSetChanged();
-                updateAriciCount();
-                Toast.makeText(this, R.string.arici_updated, Toast.LENGTH_SHORT).show();
+                int position = findPositionById(editedArici.getId());
+                if (position >= 0) {
+                    ariciList.set(position, editedArici);
+                    ariciAdapter.notifyDataSetChanged();
+                    updateAriciCount();
+                    Toast.makeText(this, R.string.arici_updated, Toast.LENGTH_SHORT).show();
+                } else {
+                    loadAriciFromDatabase();
+                }
             }
         }
         editingPosition = -1;
@@ -193,6 +303,15 @@ public class ThirdActivity extends LifecycleLoggingActivity {
         result.putExtras(resultBundle);
         setResult(RESULT_OK, result);
         finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (databaseExecutor != null) {
+            databaseExecutor.shutdownNow();
+        }
+        mainHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     @Override
